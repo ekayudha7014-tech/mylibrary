@@ -1,0 +1,903 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Manajemen Perpustakaan</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Inter Font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f4f7f9;
+        }
+        .app-view {
+            min-height: calc(100vh - 4rem);
+        }
+    </style>
+</head>
+<body>
+    <script>
+        // --- GLOBAL SPREADSHEET DB SIMULATION ---
+        let spreadsheetDB = {
+            members: [],
+            books: [],
+            circulation: [] // Peminjaman aktif (returnDate === null)
+        };
+        
+        let isAdmin = false;
+        
+        // --- DATABASE PERSISTENCE (MIMICS SPREADSHEET SAVE) ---
+        
+        /** Memuat data dari LocalStorage saat startup. */
+        window.loadDB = () => {
+            const storedData = localStorage.getItem('libraryDB');
+            if (storedData) {
+                try {
+                    const parsedData = JSON.parse(storedData);
+                    // Memastikan struktur data tetap valid
+                    spreadsheetDB.members = parsedData.members || [];
+                    spreadsheetDB.books = parsedData.books || [];
+                    spreadsheetDB.circulation = parsedData.circulation || [];
+                    console.log("Database SpreadSheet dimuat dari LocalStorage.");
+                } catch (e) {
+                    console.error("Gagal memparsing data dari LocalStorage:", e);
+                    // Jika gagal, gunakan data kosong
+                }
+            } else {
+                console.log("Local Database kosong. Menggunakan data awal.");
+                // Data awal opsional (contoh)
+                spreadsheetDB.members.push({ id: crypto.randomUUID(), nisn: '112233', name: 'Alif Kurniawan', dob: '2005-05-10' });
+                spreadsheetDB.books.push({ id: crypto.randomUUID(), regNo: 'SEJ-001', title: 'Sejarah Modern Indonesia', type: 'Non-Fiksi' });
+                spreadsheetDB.books.push({ id: crypto.randomUUID(), regNo: 'FIC-005', title: 'Petualangan di Laut', type: 'Fiksi' });
+            }
+            window.updateUI(); // Memperbarui tampilan setelah memuat data
+        };
+
+        /** Menyimpan data ke LocalStorage setelah perubahan. */
+        window.saveDB = () => {
+            localStorage.setItem('libraryDB', JSON.stringify(spreadsheetDB));
+            console.log("Database SpreadSheet disimpan ke LocalStorage.");
+        };
+
+        /** Fungsi untuk mendapatkan ID unik (menggantikan fungsi Firestore ID) */
+        window.getUniqueId = () => crypto.randomUUID();
+
+        // --- UI NAVIGATION & AUTHENTICATION ---
+        
+        window.handleLogin = () => {
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+            const loginMessageEl = document.getElementById('login-message');
+
+            if (username === 'admin' && password === 'admin') {
+                isAdmin = true;
+                loginMessageEl.textContent = 'Login Berhasil!';
+                loginMessageEl.classList.remove('text-red-500');
+                loginMessageEl.classList.add('text-green-500');
+                
+                document.getElementById('sidebar').classList.remove('hidden');
+                
+                // PENTING: Muat data dari 'spreadsheet' (LocalStorage) setelah login
+                window.loadDB(); 
+                
+                setTimeout(() => window.showView('dashboard'), 500);
+            } else {
+                isAdmin = false;
+                loginMessageEl.textContent = 'Login Gagal. Username atau Password salah.';
+                loginMessageEl.classList.remove('text-green-500');
+                loginMessageEl.classList.add('text-red-500');
+            }
+        };
+        
+        window.handleLogout = () => {
+             isAdmin = false;
+             document.getElementById('sidebar').classList.add('hidden');
+             window.showView('login');
+             console.log("Admin Logged Out.");
+        };
+
+        window.showView = (viewId) => {
+            document.querySelectorAll('.app-view').forEach(view => {
+                view.classList.add('hidden');
+            });
+            const targetView = document.getElementById(viewId);
+            if (targetView) {
+                targetView.classList.remove('hidden');
+            }
+
+            if (viewId === 'login') {
+                document.getElementById('sidebar').classList.add('hidden');
+            }
+
+            document.querySelectorAll('.nav-link').forEach(link => {
+                link.classList.remove('bg-indigo-700', 'text-white');
+                link.classList.add('text-indigo-200', 'hover:bg-indigo-600');
+            });
+            const activeLink = document.querySelector(`.nav-link[onclick*="'${viewId}'"]`);
+            if (activeLink) {
+                activeLink.classList.add('bg-indigo-700', 'text-white');
+                activeLink.classList.remove('text-indigo-200', 'hover:bg-indigo-600');
+            }
+            
+            // Panggil update UI setiap pindah view
+            window.updateUI();
+        };
+
+        /** Fungsi Utama untuk memperbarui semua komponen UI/Tabel */
+        window.updateUI = () => {
+            // Re-render semua tabel
+            window.renderMembersTable();
+            window.renderBooksTable();
+            window.renderCirculationTable();
+            window.renderDashboard();
+        }
+
+        // --- BARCODE/CAMERA INTEGRATION SIMULATION (Tetap sama) ---
+        
+        window.openScanner = (targetInputId) => {
+            const scannerModal = document.getElementById('scanner-modal');
+            const targetInput = document.getElementById(targetInputId);
+            scannerModal.classList.remove('hidden');
+
+            document.getElementById('scanner-title').textContent = 
+                `Memindai Barcode untuk: ${targetInput.placeholder}`;
+
+            document.getElementById('simulated-scan-button').onclick = () => {
+                const simulatedBarcode = document.getElementById('simulated-barcode-input').value;
+                if (simulatedBarcode) {
+                    targetInput.value = simulatedBarcode;
+                    scannerModal.classList.add('hidden');
+                    document.getElementById('simulated-barcode-input').value = ''; 
+                } else {
+                    console.log('Silakan masukkan barcode simulasi.');
+                }
+            };
+        };
+
+        window.closeScanner = () => {
+            document.getElementById('scanner-modal').classList.add('hidden');
+        };
+
+        // --- CRUD: MEMBERS (Operasi pada spreadsheetDB.members) ---
+        
+        window.saveMember = () => {
+            const nisn = document.getElementById('member-nisn').value.trim();
+            const name = document.getElementById('member-name').value.trim();
+            const dob = document.getElementById('member-dob').value.trim();
+            const memberIdToEdit = document.getElementById('member-id').value;
+
+            if (!nisn || !name || !dob) {
+                return console.error('Semua kolom Anggota wajib diisi.');
+            }
+            
+            const existingMemberByNisn = spreadsheetDB.members.find(m => m.nisn === nisn && m.id !== memberIdToEdit);
+            if (existingMemberByNisn) {
+                return console.error('NISN ini sudah terdaftar. Gunakan NISN unik.');
+            }
+
+            if (memberIdToEdit) {
+                // Update existing
+                const index = spreadsheetDB.members.findIndex(m => m.id === memberIdToEdit);
+                if (index !== -1) {
+                    spreadsheetDB.members[index] = { ...spreadsheetDB.members[index], nisn, name, dob, timestamp: new Date().toISOString() };
+                    console.log('Data Anggota berhasil diperbarui!');
+                }
+            } else {
+                // Add new
+                const newMember = { id: window.getUniqueId(), nisn, name, dob, timestamp: new Date().toISOString() };
+                spreadsheetDB.members.push(newMember);
+                console.log('Anggota baru berhasil ditambahkan!');
+            }
+            
+            document.getElementById('member-form').reset();
+            document.getElementById('member-id').value = ''; 
+            document.getElementById('member-form-title').textContent = 'Tambah Anggota Baru';
+
+            window.saveDB();
+            window.updateUI();
+        };
+
+        window.editMember = (memberId) => {
+            const member = spreadsheetDB.members.find(m => m.id === memberId);
+            if (member) {
+                document.getElementById('member-id').value = member.id;
+                document.getElementById('member-nisn').value = member.nisn;
+                document.getElementById('member-name').value = member.name;
+                document.getElementById('member-dob').value = member.dob;
+                document.getElementById('member-form-title').textContent = 'Ubah Data Anggota';
+            }
+        };
+
+        window.deleteMember = (memberId) => {
+            if (confirm('Apakah Anda yakin ingin menghapus Anggota ini?')) { 
+                const index = spreadsheetDB.members.findIndex(m => m.id === memberId);
+                if (index !== -1) {
+                    spreadsheetDB.members.splice(index, 1);
+                    console.log('Anggota berhasil dihapus!');
+                    window.saveDB();
+                    window.updateUI();
+                }
+            }
+        };
+        
+        window.renderMembersTable = () => {
+            const tbody = document.getElementById('members-table-body');
+            if (!tbody) return;
+            tbody.innerHTML = ''; 
+
+            const sortedMembers = [...spreadsheetDB.members].sort((a, b) => a.name.localeCompare(b.name));
+
+            sortedMembers.forEach(member => {
+                const row = tbody.insertRow();
+                row.className = 'hover:bg-gray-50';
+                
+                row.innerHTML = `
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${member.nisn}</td>
+                    <td class="p-3 whitespace-nowrap text-sm font-medium text-gray-900">${member.name}</td>
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${member.dob}</td>
+                    <td class="p-3 whitespace-nowrap text-right text-sm font-medium">
+                        <button onclick="window.editMember('${member.id}')" class="text-indigo-600 hover:text-indigo-900 mr-2">Ubah</button>
+                        <button onclick="window.deleteMember('${member.id}')" class="text-red-600 hover:text-red-900">Hapus</button>
+                    </td>
+                `;
+            });
+        };
+
+        // --- CRUD: BOOKS (Operasi pada spreadsheetDB.books) ---
+        
+        window.saveBook = () => {
+            const regNo = document.getElementById('book-regNo').value.trim();
+            const title = document.getElementById('book-title').value.trim();
+            const type = document.getElementById('book-type').value.trim();
+            const bookIdToEdit = document.getElementById('book-id').value;
+
+            if (!regNo || !title || !type) {
+                return console.error('Semua kolom Koleksi wajib diisi.');
+            }
+            
+            const existingBookByRegNo = spreadsheetDB.books.find(b => b.regNo === regNo && b.id !== bookIdToEdit);
+            if (existingBookByRegNo) {
+                return console.error('Nomor Registrasi Buku ini sudah terdaftar. Gunakan Nomor Registrasi unik.');
+            }
+
+            if (bookIdToEdit) {
+                // Update existing
+                const index = spreadsheetDB.books.findIndex(b => b.id === bookIdToEdit);
+                if (index !== -1) {
+                    spreadsheetDB.books[index] = { ...spreadsheetDB.books[index], regNo, title, type, timestamp: new Date().toISOString() };
+                    console.log('Data Buku berhasil diperbarui!');
+                }
+            } else {
+                // Add new
+                const newBook = { id: window.getUniqueId(), regNo, title, type, timestamp: new Date().toISOString() };
+                spreadsheetDB.books.push(newBook);
+                console.log('Buku baru berhasil ditambahkan!');
+            }
+            
+            document.getElementById('book-form').reset();
+            document.getElementById('book-id').value = '';
+            document.getElementById('book-form-title').textContent = 'Tambah Buku Baru';
+
+            window.saveDB();
+            window.updateUI();
+        };
+
+        window.editBook = (bookId) => {
+            const book = spreadsheetDB.books.find(b => b.id === bookId);
+            if (book) {
+                document.getElementById('book-id').value = book.id;
+                document.getElementById('book-regNo').value = book.regNo;
+                document.getElementById('book-title').value = book.title;
+                document.getElementById('book-type').value = book.type;
+                document.getElementById('book-form-title').textContent = 'Ubah Data Buku';
+            }
+        };
+
+        window.deleteBook = (bookId) => {
+            const book = spreadsheetDB.books.find(b => b.id === bookId);
+            const isBorrowed = spreadsheetDB.circulation.some(loan => loan.bookId === book.regNo);
+
+            if (isBorrowed) {
+                return console.error('Gagal menghapus. Buku ini sedang dipinjam.');
+            }
+
+            if (confirm('Apakah Anda yakin ingin menghapus Buku ini?')) {
+                const index = spreadsheetDB.books.findIndex(b => b.id === bookId);
+                if (index !== -1) {
+                    spreadsheetDB.books.splice(index, 1);
+                    console.log('Buku berhasil dihapus!');
+                    window.saveDB();
+                    window.updateUI();
+                }
+            }
+        };
+
+        window.renderBooksTable = () => {
+            const tbody = document.getElementById('books-table-body');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+            
+            const sortedBooks = [...spreadsheetDB.books].sort((a, b) => a.title.localeCompare(b.title));
+
+            sortedBooks.forEach(book => {
+                const isBorrowed = spreadsheetDB.circulation.some(loan => loan.bookId === book.regNo);
+                
+                const row = tbody.insertRow();
+                row.className = 'hover:bg-gray-50';
+                
+                row.innerHTML = `
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${book.regNo}</td>
+                    <td class="p-3 whitespace-nowrap text-sm font-medium text-gray-900">${book.title}</td>
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${book.type}</td>
+                    <td class="p-3 whitespace-nowrap text-sm text-center">
+                        <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${isBorrowed ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}">
+                            ${isBorrowed ? 'Dipinjam' : 'Tersedia'}
+                        </span>
+                    </td>
+                    <td class="p-3 whitespace-nowrap text-right text-sm font-medium">
+                        <button onclick="window.editBook('${book.id}')" class="text-indigo-600 hover:text-indigo-900 mr-2 ${isBorrowed ? 'opacity-50 cursor-not-allowed' : ''}" ${isBorrowed ? 'disabled' : ''}>Ubah</button>
+                        <button onclick="window.deleteBook('${book.id}')" class="text-red-600 hover:text-red-900 ${isBorrowed ? 'opacity-50 cursor-not-allowed' : ''}" ${isBorrowed ? 'disabled' : ''}>Hapus</button>
+                    </td>
+                `;
+            });
+        };
+
+        // --- CIRCULATION (Operasi pada spreadsheetDB.circulation) ---
+
+        // Helper function to calculate due date (e.g., 7 days from now)
+        const calculateDueDate = () => {
+            const today = new Date();
+            const dueDate = new Date(today);
+            dueDate.setDate(today.getDate() + 7); // Loan period is 7 days
+            return dueDate.toISOString().split('T')[0]; // Format YYYY-MM-DD
+        };
+        
+        // Helper function to format date
+        const formatDate = (dateString) => {
+            if (!dateString) return '-';
+            const date = new Date(dateString);
+            return date.toLocaleDateString('id-ID', { year: 'numeric', month: 'short', day: 'numeric' });
+        };
+        
+        // Helper function to calculate fine (denda)
+        const calculateFine = (dueDateString) => {
+            const dueDate = new Date(dueDateString);
+            const today = new Date();
+            dueDate.setHours(0,0,0,0);
+            today.setHours(0,0,0,0);
+
+            if (today <= dueDate) return 0;
+            
+            const diffTime = Math.abs(today - dueDate);
+            const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+            
+            const FINE_PER_DAY = 1000; // Rp 1.000 per day
+            return diffDays * FINE_PER_DAY;
+        };
+        
+        window.borrowBook = () => {
+            const memberId = document.getElementById('circulation-member-id').value.trim();
+            const bookId = document.getElementById('circulation-book-id').value.trim();
+            
+            const member = spreadsheetDB.members.find(m => m.nisn === memberId);
+            const book = spreadsheetDB.books.find(b => b.regNo === bookId);
+
+            if (!member || !book) {
+                let msg = 'Gagal Peminjaman:';
+                if (!member) msg += ' NISN Anggota tidak ditemukan.';
+                if (!book) msg += ' Nomor Registrasi Buku tidak ditemukan.';
+                return console.error(msg);
+            }
+
+            const isBookBorrowed = spreadsheetDB.circulation.some(loan => loan.bookId === bookId);
+            if (isBookBorrowed) {
+                return console.error(`Gagal Peminjaman: Buku dengan No. Reg ${bookId} sedang dipinjam.`);
+            }
+
+            const dueDate = calculateDueDate();
+
+            const loanData = {
+                id: window.getUniqueId(),
+                memberId: member.nisn,
+                memberName: member.name,
+                bookId: book.regNo,
+                bookTitle: book.title,
+                borrowDate: new Date().toISOString().split('T')[0], // Today
+                dueDate: dueDate,
+                returnDate: null, // Active loan
+                fineAmount: 0 // Denda awal 0
+            };
+
+            spreadsheetDB.circulation.push(loanData);
+            console.log(`Peminjaman berhasil! Jatuh Tempo: ${formatDate(dueDate)}`);
+            document.getElementById('circulation-form').reset();
+            
+            window.saveDB();
+            window.updateUI();
+        };
+
+        window.returnBook = (loanId) => {
+            const index = spreadsheetDB.circulation.findIndex(l => l.id === loanId);
+            if (index === -1) return;
+            
+            const loan = spreadsheetDB.circulation[index];
+            const fine = calculateFine(loan.dueDate);
+            
+            const returnMessage = fine > 0 
+                ? `Total Denda Keterlambatan: Rp ${fine.toLocaleString('id-ID')}. Lanjutkan Pengembalian?`
+                : 'Tidak ada denda. Lanjutkan Pengembalian?';
+            
+            if (!confirm(returnMessage)) return; 
+
+            // Update status peminjaman di 'spreadsheet'
+            spreadsheetDB.circulation[index].returnDate = new Date().toISOString().split('T')[0];
+            spreadsheetDB.circulation[index].fineAmount = fine;
+            spreadsheetDB.circulation[index].status = 'Returned'; // Status tambahan
+
+            console.log(`Pengembalian berhasil dicatat. Denda: Rp ${fine.toLocaleString('id-ID')}.`);
+
+            // Pindahkan entri yang dikembalikan ke tempat lain (optional) atau biarkan di list
+            // Dalam simulasi ini, kita biarkan di list circulation, tapi hanya tampilkan yang returnDate == null
+            // Catatan: Jika ingin menyimpan riwayat, buat koleksi terpisah `loanHistory`. Untuk simplicity, kita hanya menyimpan yang aktif.
+            
+            // Hapus dari daftar sirkulasi aktif (untuk simulasi, kita filter yang masih null)
+            spreadsheetDB.circulation = spreadsheetDB.circulation.filter(l => l.returnDate === null);
+            
+            window.saveDB();
+            window.updateUI();
+        };
+
+        window.renderCirculationTable = () => {
+            const tbody = document.getElementById('circulation-table-body');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+
+            // Filter hanya peminjaman aktif (returnDate === null)
+            const activeLoans = spreadsheetDB.circulation.filter(loan => loan.returnDate === null);
+            const sortedLoans = [...activeLoans].sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
+            
+            sortedLoans.forEach(loan => {
+                const fine = calculateFine(loan.dueDate);
+                const fineDisplay = fine > 0 
+                    ? `<span class="text-red-600 font-semibold">Rp ${fine.toLocaleString('id-ID')}</span>` 
+                    : 'Rp 0';
+                const isLate = fine > 0;
+                
+                const row = tbody.insertRow();
+                row.className = isLate ? 'bg-red-50 hover:bg-red-100' : 'hover:bg-gray-50';
+                
+                row.innerHTML = `
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${loan.memberId} (${loan.memberName})</td>
+                    <td class="p-3 whitespace-nowrap text-sm font-medium text-gray-900">${loan.bookTitle} <span class="text-xs text-gray-500">(${loan.bookId})</span></td>
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${formatDate(loan.borrowDate)}</td>
+                    <td class="p-3 whitespace-nowrap text-sm ${isLate ? 'font-bold text-red-700' : 'text-green-700'}">${formatDate(loan.dueDate)}</td>
+                    <td class="p-3 whitespace-nowrap text-sm">${fineDisplay}</td>
+                    <td class="p-3 whitespace-nowrap text-right text-sm font-medium">
+                        <button onclick="window.returnBook('${loan.id}')" class="px-3 py-1 bg-green-500 text-white rounded-lg hover:bg-green-600 transition duration-150">
+                            Kembalikan
+                        </button>
+                    </td>
+                `;
+            });
+            
+            if (sortedLoans.length === 0) {
+                 tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-gray-500">Tidak ada peminjaman aktif saat ini.</td></tr>';
+            }
+        };
+
+        window.renderDashboard = () => {
+            const members = spreadsheetDB.members;
+            const books = spreadsheetDB.books;
+            const circulation = spreadsheetDB.circulation.filter(loan => loan.returnDate === null); // Hanya aktif
+            
+            document.getElementById('dashboard-total-members').textContent = members.length;
+            document.getElementById('dashboard-total-books').textContent = books.length;
+            document.getElementById('dashboard-active-loans').textContent = circulation.length;
+
+            // Karena kita tidak menggunakan Firebase Auth, ID pengguna hanya berupa simulasi
+            document.getElementById('current-user-id').textContent = 'ADMIN_SIM';
+            
+            if (isAdmin) {
+                document.getElementById('sidebar').classList.remove('hidden');
+            } else {
+                document.getElementById('sidebar').classList.add('hidden');
+            }
+            
+
+            const tbody = document.getElementById('circulation-dashboard-body');
+            if (!tbody) return;
+            tbody.innerHTML = '';
+
+            const sortedLoans = [...circulation].sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
+            
+            sortedLoans.slice(0, 5).forEach(loan => {
+                const fine = window.calculateFine(loan.dueDate);
+                const fineDisplay = fine > 0 
+                    ? `<span class="text-red-600 font-semibold">Rp ${fine.toLocaleString('id-ID')}</span>` 
+                    : 'Rp 0';
+                const isLate = fine > 0;
+                
+                const row = tbody.insertRow();
+                row.className = isLate ? 'bg-red-50 hover:bg-red-100' : 'hover:bg-gray-50';
+                
+                row.innerHTML = `
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${loan.memberName}</td>
+                    <td class="p-3 whitespace-nowrap text-sm font-medium text-gray-900">${loan.bookTitle}</td>
+                    <td class="p-3 whitespace-nowrap text-sm text-gray-700">${window.formatDate(loan.borrowDate)}</td>
+                    <td class="p-3 whitespace-nowrap text-sm ${isLate ? 'font-bold text-red-700' : 'text-green-700'}">${window.formatDate(loan.dueDate)}</td>
+                    <td class="p-3 whitespace-nowrap text-sm">${fineDisplay}</td>
+                    <td class="p-3 whitespace-nowrap text-right text-sm font-medium">
+                        <button onclick="window.showView('circulation');" class="px-3 py-1 bg-indigo-500 text-white rounded-lg hover:bg-indigo-600 transition duration-150">
+                            Detail
+                        </button>
+                    </td>
+                `;
+            });
+
+            if (sortedLoans.length === 0) {
+                 tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-gray-500">Tidak ada peminjaman aktif saat ini.</td></tr>';
+            }
+        };
+
+        // Mulai aplikasi pada tampilan login
+        window.onload = () => {
+            window.showView('login');
+        };
+
+    </script>
+
+    <!-- Barcode Scanner Modal (Sama seperti sebelumnya) -->
+    <div id="scanner-modal" class="hidden fixed inset-0 z-50 bg-gray-900 bg-opacity-75 flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-md p-6">
+            <h2 id="scanner-title" class="text-xl font-bold text-gray-800 mb-4">Memindai Barcode</h2>
+            <p class="text-sm text-gray-600 mb-4">
+                Fitur ini mensimulasikan pemindaian barcode/QR code menggunakan kamera. Silakan masukkan nilai ID/No. Registrasi secara manual untuk simulasi.
+            </p>
+            
+            <div class="space-y-4">
+                <input type="text" id="simulated-barcode-input" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500" placeholder="Masukkan ID/Barcode (mis: 112233)">
+                <button id="simulated-scan-button" class="w-full py-3 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-150">
+                    Gunakan Barcode
+                </button>
+            </div>
+            
+            <button onclick="window.closeScanner()" class="mt-4 w-full py-2 text-sm text-gray-500 hover:text-gray-700 transition duration-150">
+                Tutup
+            </button>
+        </div>
+    </div>
+    
+    <!-- Main Application Container -->
+    <div id="app-container" class="flex h-screen bg-gray-100">
+
+        <!-- Sidebar Navigation -->
+        <aside id="sidebar" class="w-64 bg-indigo-800 text-white hidden flex-shrink-0">
+            <div class="p-6">
+                <h1 class="text-2xl font-bold tracking-wider">Perpustakaan</h1>
+                <p class="text-indigo-200 text-sm">Sistem Admin</p>
+                <p class="text-xs mt-2 text-indigo-300">UserID: <span id="current-user-id">ADMIN_SIM</span></p>
+            </div>
+            <nav class="flex flex-col space-y-2 p-4">
+                <button onclick="window.showView('dashboard')" class="nav-link flex items-center p-3 rounded-xl transition duration-150 text-indigo-200 hover:bg-indigo-600">
+                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"></path></svg>
+                    Dashboard
+                </button>
+                <button onclick="window.showView('members')" class="nav-link flex items-center p-3 rounded-xl transition duration-150 text-indigo-200 hover:bg-indigo-600">
+                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h-10A2 2 0 015 18V8a2 2 0 012-2h10a2 2 0 012 2v10a2 2 0 01-2 2zM9 11h6M9 15h6M7 7h10"></path></svg>
+                    Manajemen Anggota
+                </button>
+                <button onclick="window.showView('books')" class="nav-link flex items-center p-3 rounded-xl transition duration-150 text-indigo-200 hover:bg-indigo-600">
+                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.467 9.5 3.5 9 3.5s-1.832 1.967-3 2.753m0 0C4.167 6.467 3.5 8.5 3.5 9.5s.667 3.033 2 3.753m0 0C6.167 14.467 7.5 16.5 9 16.5s1.832-1.967 3-2.753m0 0C13.832 12.467 14.5 10.5 14.5 9.5s-.667-3.033-2-3.753m0 0C15.832 5.467 17.5 3.5 18 3.5s1.832 1.967 3 2.753m0 0C21.833 6.467 22.5 8.5 22.5 9.5s-.667 3.033-2 3.753m0 0C19.832 14.467 18.5 16.5 17 16.5s-1.832-1.967-3-2.753m0 0"></path></svg>
+                    Pengelolaan Koleksi
+                </button>
+                <button onclick="window.showView('circulation')" class="nav-link flex items-center p-3 rounded-xl transition duration-150 text-indigo-200 hover:bg-indigo-600">
+                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 4H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-2m-4-4v8m0 0l3-3m-3 3l-3-3"></path></svg>
+                    Sirkulasi (Pinjam/Kembali)
+                </button>
+                <button onclick="window.handleLogout()" class="nav-link flex items-center p-3 rounded-xl transition duration-150 text-indigo-200 hover:bg-red-600 mt-auto">
+                    <svg class="w-5 h-5 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
+                    Logout Admin
+                </button>
+            </nav>
+        </aside>
+
+        <!-- Content Area -->
+        <main class="flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-8">
+
+            <!-- 1. LOGIN VIEW -->
+            <div id="login" class="app-view flex items-center justify-center min-h-screen">
+                <div class="w-full max-w-md">
+                    <div class="bg-white p-8 rounded-xl shadow-2xl border border-gray-200">
+                        <h2 class="text-3xl font-extrabold text-gray-900 text-center mb-6">Login Admin Perpustakaan</h2>
+                        <p class="text-center text-sm text-gray-500 mb-6">Gunakan kredensial: admin / admin</p>
+                        <form onsubmit="event.preventDefault(); window.handleLogin();">
+                            <div class="space-y-4">
+                                <div>
+                                    <label for="username" class="block text-sm font-medium text-gray-700">Username</label>
+                                    <input type="text" id="username" value="admin" required class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                                <div>
+                                    <label for="password" class="block text-sm font-medium text-gray-700">Password</label>
+                                    <input type="password" id="password" value="admin" required class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                            </div>
+                            <div class="mt-6">
+                                <button type="submit" class="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-lg font-medium text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition duration-150">
+                                    Masuk
+                                </button>
+                            </div>
+                            <p id="login-message" class="mt-4 text-center text-sm font-medium"></p>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 2. DASHBOARD VIEW -->
+            <div id="dashboard" class="app-view hidden">
+                <div class="flex justify-between items-center mb-6">
+                    <h1 class="text-3xl font-bold text-gray-900">Dashboard Perpustakaan</h1>
+                    <button onclick="window.handleLogout()" class="flex items-center px-4 py-2 bg-red-500 text-white font-semibold rounded-lg shadow-md hover:bg-red-600 transition duration-150">
+                        <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
+                        Logout
+                    </button>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                    <!-- Card 1: Total Anggota -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <div class="flex items-center">
+                            <div class="p-3 bg-indigo-100 rounded-full">
+                                <svg class="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h-10A2 2 0 015 18V8a2 2 0 012-2h10a2 2 0 012 2v10a2 2 0 01-2 2zM9 11h6M9 15h6M7 7h10"></path></svg>
+                            </div>
+                            <div class="ml-4">
+                                <p class="text-sm font-medium text-gray-500">Total Anggota</p>
+                                <p id="dashboard-total-members" class="text-2xl font-semibold text-gray-900">0</p>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Card 2: Total Koleksi Buku -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <div class="flex items-center">
+                            <div class="p-3 bg-green-100 rounded-full">
+                                <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.467 9.5 3.5 9 3.5s-1.832 1.967-3 2.753m0 0C4.167 6.467 3.5 8.5 3.5 9.5s.667 3.033 2 3.753m0 0C6.167 14.467 7.5 16.5 9 16.5s1.832-1.967 3-2.753m0 0C13.832 12.467 14.5 10.5 14.5 9.5s-.667-3.033-2-3.753m0 0C15.832 5.467 17.5 3.5 18 3.5s1.832 1.967 3 2.753m0 0C21.833 6.467 22.5 8.5 22.5 9.5s-.667 3.033-2 3.753m0 0C19.832 14.467 18.5 16.5 17 16.5s-1.832-1.967-3-2.753m0 0"></path></svg>
+                            </div>
+                            <div class="ml-4">
+                                <p class="text-sm font-medium text-gray-500">Total Koleksi Buku</p>
+                                <p id="dashboard-total-books" class="text-2xl font-semibold text-gray-900">0</p>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Card 3: Peminjaman Aktif -->
+                    <div class="bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <div class="flex items-center">
+                            <div class="p-3 bg-red-100 rounded-full">
+                                <svg class="w-6 h-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 4H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-2m-4-4v8m0 0l3-3m-3 3l-3-3"></path></svg>
+                            </div>
+                            <div class="ml-4">
+                                <p class="text-sm font-medium text-gray-500">Peminjaman Aktif</p>
+                                <p id="dashboard-active-loans" class="text-2xl font-semibold text-gray-900">0</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="mt-8 bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-semibold text-gray-900 mb-4">Peminjaman Mendekati Jatuh Tempo</h2>
+                    <p class="text-sm text-gray-500 mb-4">Informasi peminjaman yang aktif, diurutkan berdasarkan tanggal jatuh tempo terdekat.</p>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Anggota</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Buku</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Pinjam</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Jatuh Tempo</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Denda (Hari Ini)</th>
+                                    <th class="p-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody id="circulation-dashboard-body" class="bg-white divide-y divide-gray-200">
+                                <!-- Data Sirkulasi Aktif akan dimuat di sini -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+
+            <!-- 3. MEMBERS VIEW (Manajemen Anggota) -->
+            <div id="members" class="app-view hidden">
+                <h1 class="text-3xl font-bold text-gray-900 mb-6">Manajemen Anggota</h1>
+                
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <!-- Form Anggota -->
+                    <div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-lg border border-gray-200 h-fit">
+                        <h2 id="member-form-title" class="text-xl font-semibold text-gray-900 mb-4">Tambah Anggota Baru</h2>
+                        <form id="member-form" onsubmit="event.preventDefault(); window.saveMember();">
+                            <input type="hidden" id="member-id">
+                            <div class="space-y-4">
+                                <div>
+                                    <label for="member-nisn" class="block text-sm font-medium text-gray-700">NISN (Barcode ID)</label>
+                                    <div class="flex">
+                                        <input type="text" id="member-nisn" required placeholder="NISN unik siswa" class="mt-1 flex-1 p-3 border border-gray-300 rounded-l-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                        <button type="button" onclick="window.openScanner('member-nisn')" class="mt-1 px-4 py-3 bg-gray-200 text-gray-700 rounded-r-lg hover:bg-gray-300 transition duration-150">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v3m-4-3h3m2 3V7m-2 3v4m0 0v3m4-3h3m-3 0h-3m6 0h-3m0-4v-3m0 0v-3m4 3v-3m0 0h-3m0 0h-3m4 3h3m-3 0v4m0 0v3m-4-3h-3m3 0v4m0 0h-3m-4-4h-3m0 0h-3m4 3v-3m0 0v-3m4 3v-3m0 0h-3"></path></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label for="member-name" class="block text-sm font-medium text-gray-700">Nama Siswa</label>
+                                    <input type="text" id="member-name" required placeholder="Nama lengkap siswa" class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                                <div>
+                                    <label for="member-dob" class="block text-sm font-medium text-gray-700">Tanggal Lahir</label>
+                                    <input type="date" id="member-dob" required class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                            </div>
+                            <div class="mt-6 flex space-x-2">
+                                <button type="submit" class="flex-1 py-3 px-4 rounded-lg shadow-md text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150">
+                                    Simpan Anggota
+                                </button>
+                                <button type="reset" onclick="document.getElementById('member-id').value=''; document.getElementById('member-form-title').textContent = 'Tambah Anggota Baru';" class="py-3 px-4 rounded-lg shadow-md text-gray-700 bg-gray-200 hover:bg-gray-300 transition duration-150">
+                                    Batal
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Tabel Anggota -->
+                    <div class="lg:col-span-2 bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <h2 class="text-xl font-semibold text-gray-900 mb-4">Daftar Anggota Terdaftar</h2>
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full divide-y divide-gray-200">
+                                <thead class="bg-gray-50">
+                                    <tr>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">NISN</th>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nama Siswa</th>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tgl Lahir</th>
+                                        <th class="p-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="members-table-body" class="bg-white divide-y divide-gray-200">
+                                    <!-- Data Anggota akan dimuat di sini -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 4. BOOKS VIEW (Pengelolaan Koleksi) -->
+            <div id="books" class="app-view hidden">
+                <h1 class="text-3xl font-bold text-gray-900 mb-6">Pengelolaan Koleksi Buku</h1>
+                
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <!-- Form Buku -->
+                    <div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-lg border border-gray-200 h-fit">
+                        <h2 id="book-form-title" class="text-xl font-semibold text-gray-900 mb-4">Tambah Buku Baru</h2>
+                        <form id="book-form" onsubmit="event.preventDefault(); window.saveBook();">
+                            <input type="hidden" id="book-id">
+                            <div class="space-y-4">
+                                <div>
+                                    <label for="book-regNo" class="block text-sm font-medium text-gray-700">Nomor Registrasi Buku (Barcode ID)</label>
+                                    <div class="flex">
+                                        <input type="text" id="book-regNo" required placeholder="Nomor unik registrasi buku" class="mt-1 flex-1 p-3 border border-gray-300 rounded-l-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                        <button type="button" onclick="window.openScanner('book-regNo')" class="mt-1 px-4 py-3 bg-gray-200 text-gray-700 rounded-r-lg hover:bg-gray-300 transition duration-150">
+                                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v3m-4-3h3m2 3V7m-2 3v4m0 0v3m4-3h3m-3 0h-3m6 0h-3m0-4v-3m0 0v-3m4 3v-3m0 0h-3m0 0h-3m4 3h3m-3 0v4m0 0v3m-4-3h-3m3 0v4m0 0h-3m-4-4h-3m0 0h-3m4 3v-3m0 0v-3m4 3v-3m0 0h-3"></path></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label for="book-title" class="block text-sm font-medium text-gray-700">Judul Buku</label>
+                                    <input type="text" id="book-title" required placeholder="Judul lengkap buku" class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                                <div>
+                                    <label for="book-type" class="block text-sm font-medium text-gray-700">Jenis Buku (Fiksi/Non-Fiksi/Majalah, dll)</label>
+                                    <input type="text" id="book-type" required placeholder="Contoh: Non-Fiksi Sejarah" class="mt-1 w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                </div>
+                            </div>
+                            <div class="mt-6 flex space-x-2">
+                                <button type="submit" class="flex-1 py-3 px-4 rounded-lg shadow-md text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150">
+                                    Simpan Buku
+                                </button>
+                                <button type="reset" onclick="document.getElementById('book-id').value=''; document.getElementById('book-form-title').textContent = 'Tambah Buku Baru';" class="py-3 px-4 rounded-lg shadow-md text-gray-700 bg-gray-200 hover:bg-gray-300 transition duration-150">
+                                    Batal
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Tabel Koleksi Buku -->
+                    <div class="lg:col-span-2 bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <h2 class="text-xl font-semibold text-gray-900 mb-4">Daftar Koleksi Buku</h2>
+                        <div class="overflow-x-auto">
+                            <table class="min-w-full divide-y divide-gray-200">
+                                <thead class="bg-gray-50">
+                                    <tr>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">No. Registrasi</th>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Judul Buku</th>
+                                        <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Jenis</th>
+                                        <th class="p-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                        <th class="p-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="books-table-body" class="bg-white divide-y divide-gray-200">
+                                    <!-- Data Buku akan dimuat di sini -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 5. CIRCULATION VIEW (Sirkulasi) -->
+            <div id="circulation" class="app-view hidden">
+                <h1 class="text-3xl font-bold text-gray-900 mb-6">Manajemen Sirkulasi (Peminjaman & Pengembalian)</h1>
+                
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
+                    <!-- Form Peminjaman -->
+                    <div class="lg:col-span-3 bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                        <h2 class="text-xl font-semibold text-gray-900 mb-4">Peminjaman Buku Baru</h2>
+                        <form id="circulation-form" onsubmit="event.preventDefault(); window.borrowBook();" class="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
+                            <!-- Input Member ID -->
+                            <div class="md:col-span-2">
+                                <label for="circulation-member-id" class="block text-sm font-medium text-gray-700">NISN Anggota</label>
+                                <div class="flex">
+                                    <input type="text" id="circulation-member-id" required placeholder="Scan atau input NISN" class="mt-1 flex-1 p-3 border border-gray-300 rounded-l-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                    <button type="button" onclick="window.openScanner('circulation-member-id')" class="mt-1 px-4 py-3 bg-gray-200 text-gray-700 rounded-r-lg hover:bg-gray-300 transition duration-150">
+                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v3m-4-3h3m2 3V7m-2 3v4m0 0v3m4-3h3m-3 0h-3m6 0h-3m0-4v-3m0 0v-3m4 3v-3m0 0h-3m0 0h-3m4 3h3m-3 0v4m0 0v3m-4-3h-3m3 0v4m0 0h-3m-4-4h-3m0 0h-3m4 3v-3m0 0v-3m4 3v-3m0 0h-3"></path></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- Input Book ID -->
+                            <div class="md:col-span-2">
+                                <label for="circulation-book-id" class="block text-sm font-medium text-gray-700">No. Registrasi Buku</label>
+                                <div class="flex">
+                                    <input type="text" id="circulation-book-id" required placeholder="Scan atau input No. Registrasi" class="mt-1 flex-1 p-3 border border-gray-300 rounded-l-lg focus:ring-indigo-500 focus:border-indigo-500">
+                                    <button type="button" onclick="window.openScanner('circulation-book-id')" class="mt-1 px-4 py-3 bg-gray-200 text-gray-700 rounded-r-lg hover:bg-gray-300 transition duration-150">
+                                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v3m-4-3h3m2 3V7m-2 3v4m0 0v3m4-3h3m-3 0h-3m6 0h-3m0-4v-3m0 0v-3m4 3v-3m0 0h-3m0 0h-3m4 3h3m-3 0v4m0 0v3m-4-3h-3m3 0v4m0 0h-3m-4-4h-3m0 0h-3m4 3v-3m0 0v-3m4 3v-3m0 0h-3"></path></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <!-- Submit Button -->
+                            <div class="md:col-span-1">
+                                <button type="submit" class="w-full py-3 px-4 rounded-lg shadow-md text-white bg-green-600 hover:bg-green-700 transition duration-150">
+                                    Pinjamkan
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Tabel Peminjaman Aktif -->
+                <div class="bg-white p-6 rounded-xl shadow-lg border border-gray-200">
+                    <h2 class="text-xl font-semibold text-gray-900 mb-4">Daftar Peminjaman Aktif (Belum Dikembalikan)</h2>
+                    <p class="text-sm text-gray-500 mb-4">Baris merah menandakan status keterlambatan.</p>
+                    <div class="overflow-x-auto">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50">
+                                <tr>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Anggota (NISN)</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Buku (No. Reg)</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tgl Pinjam</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Jatuh Tempo</th>
+                                    <th class="p-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Denda Hari Ini</th>
+                                    <th class="p-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody id="circulation-table-body" class="bg-white divide-y divide-gray-200">
+                                <!-- Data Sirkulasi Aktif akan dimuat di sini -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+</body>
+</html>
